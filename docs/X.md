@@ -1,6 +1,6 @@
 # The landlord's X account
 
-The landlord posts on X by itself. Nobody writes its posts.
+The landlord posts on X by itself ([@TENANTINTEL](https://x.com/TENANTINTEL)). Nobody writes its posts.
 
 | When | What it posts | Written by |
 |---|---|---|
@@ -15,14 +15,16 @@ Rules in code (`xpost()` in `engine/src/index.js`): posting is off until switche
 
 ## Connecting the account
 
-X apps created after 1 December 2026 only get OAuth 2.0 for user context, so the building signs in with OAuth 2.0 + PKCE as a **public client** (no client secret is stored anywhere).
+X apps created after 1 December 2026 only get OAuth 2.0 for user context, so the building signs in with **OAuth 2.0 + PKCE as a public client**. No client secret is stored anywhere.
 
-1. In the X developer console, the app's *User authentication settings*: **Read and write**, type **Native app (public client)**, callback .
-2. Store the app's OAuth 2.0 Client ID as the Worker secret .
-3.  prints a one-time link (15 minutes). Open it logged in as the account and press *Authorize app*. The callback exchanges the code, stores the access + refresh token in the Durable Object, and shows .
-4. From then on the building refreshes its own access token (X rotates the refresh token every time; the new one replaces the old).
-5.  ·  ·  · .
+1. In the X developer console, open the app's *User authentication settings*: **Read and write**, type **Native app (public client)**, callback `https://<worker>/x/callback`.
+2. Store the app's OAuth 2.0 Client ID as the Worker secret `X_CLIENT_ID`.
+3. `node x-setup.mjs connect` prints a one-time link (valid 15 minutes). Open it logged in as the account and press *Authorize app*. The callback exchanges the code, stores the access and refresh tokens in the Durable Object, and shows `connected @handle`.
+4. From then on the building refreshes its own access token. X rotates the refresh token every time, and the new one replaces the old.
+5. `node x-setup.mjs check` · `on` · `off` · `log`.
 
-Scopes: . Posting is billed by X per post (pay-per-use credits on the developer account).
+Scopes: `tweet.read tweet.write users.read offline.access media.write`. X bills posting per post (pay-per-use credits on the developer account).
 
 OAuth 2.0 can't edit a profile, so the bio, avatar and banner are set once by hand.
+
+Code: `engine/src/x.js` (PKCE, token exchange and refresh, `POST /2/tweets`, `POST /2/media/upload`).
