@@ -9,3 +9,4 @@ engine/.admin-token
 engine/.landlord-code
 engine/.landlord-hash
 .x-keys.json
+.x-auth-tmp.json
