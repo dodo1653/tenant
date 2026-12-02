@@ -1,0 +1,108 @@
+<!doctype html><html><head><meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Silkscreen:wght@400;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<style>html,body{margin:0;background:#050403;overflow:hidden}canvas{display:block}</style></head><body><canvas id="c"></canvas>
+<script>
+// TENANT brand, terminal edition (amber phosphor). The tenant: a bust raymarched from signed distance fields, written out in
+// glyphs, two lit eyes. ?k=ticker (1000x1000) | banner (1500x500) | og (1200x630) | hero (1600x1600, transparent, for the site)
+const Q = new URLSearchParams(location.search), K = Q.get('k') || 'ticker'
+const [W, H] = { ticker: [1000, 1000], banner: [1500, 500], og: [1200, 630], hero: [1600, 1600] }[K]
+const cv = document.getElementById('c'); cv.width = W; cv.height = H; const g = cv.getContext('2d')
+const RAMP = " .'`,:;-~=+*cox%#&$@", NOISE = '01$%#*+=<>{}[]/\\|'
+let seed = 11; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+const AMB = (a, l = 1) => `rgba(${255},${Math.round(150 + 70 * l)},${Math.round(40 + 90 * l * l)},${a})`
+
+// ------------------------------------------------ the bust: smooth union of head, neck and shoulders, seen a little from the left
+const len = (x, y, z) => Math.hypot(x, y, z)
+const smin = (a, b, k) => { const h = Math.max(k - Math.abs(a - b), 0) / k; return Math.min(a, b) - h * h * k / 4 }
+function ell(x, y, z, rx, ry, rz) { const k0 = len(x / rx, y / ry, z / rz), k1 = len(x / rx / rx, y / ry / ry, z / rz / rz); return k0 * (k0 - 1) / k1 }
+function capY(x, y, z, a, b, r) { const t = Math.max(0, Math.min(1, (y - a) / (b - a))); return len(x, y - (a + (b - a) * t), z) - r }
+const ROT = -0.42, cr = Math.cos(ROT), sr = Math.sin(ROT)
+function sdf(px, py, pz) {
+  const x = px * cr - pz * sr, z = px * sr + pz * cr, y = py
+  let head = ell(x, y - 0.62, z + 0.02, 0.34, 0.43, 0.38)
+  head = smin(head, ell(x, y - 0.44, z - 0.08, 0.25, 0.22, 0.27), 0.14)              // jaw, forward
+  head = smin(head, ell(x, y - 0.53, z - 0.355, 0.045, 0.085, 0.07), 0.05)                // nose
+  head = smin(head, ell(x, y - 0.655, z - 0.27, 0.23, 0.045, 0.09), 0.06)              // brow
+  const neck = capY(x, y, z + 0.04, -0.05, 0.3, 0.15)
+  let sh = ell(x, y + 0.42, z + 0.05, 0.98, 0.42, 0.42)
+  sh = Math.max(sh, -(y + 0.78))                                                     // cut flat at the bottom of the frame
+  return smin(smin(head, neck, 0.14), sh, 0.22)
+}
+function normal(x, y, z) { const e = 0.003; return [sdf(x + e, y, z) - sdf(x - e, y, z), sdf(x, y + e, z) - sdf(x, y - e, z), sdf(x, y, z + e) - sdf(x, y, z - e)].map((v, i, a) => v / Math.hypot(...a)) }
+const L = (() => { const v = [-0.55, 0.5, 0.75], n = Math.hypot(...v); return v.map((c) => c / n) })()
+// luminance of the bust at a screen point (orthographic, camera on +z looking at -z). null = background
+function shade(u, v) {
+  let t = 0
+  for (let i = 0; i < 64; i++) { const d = sdf(u, v, 2 - t); if (d < 0.002) break; t += d; if (t > 4) return null }
+  const p = [u, v, 2 - t], n = normal(...p)
+  const dif = Math.max(0, n[0] * L[0] + n[1] * L[1] + n[2] * L[2]), rim = Math.pow(1 - Math.max(0, n[2]), 3) * 0.9, fill = Math.max(0, -n[0]) * 0.12
+  // the room is dark: light falls off toward the shoulders' bottom edge
+  const fall = Math.min(1, Math.max(0.18, (v + 0.85) / 1.1))
+  const lv = (dif * 0.62 + rim * 0.42 + fill) * fall + 0.03; return Math.min(1, Math.pow(lv, 0.85))
+}
+// the eyes, in screen space on the turned head
+const EYES = (() => { const out = []; for (const ex of [-0.12, 0.12]) { const x = ex, y = 0.6, z = 0.33; out.push([x * cr + z * sr, y]) } return out })()
+
+// ------------------------------------------------ write a region in glyphs
+function bust(x0, y0, w, h, cols, opt = {}) {
+  const ch = h / Math.round(cols * (h / w) * 0.55), rows = Math.round(h / ch), cw = w / cols
+  const scale = opt.scale || 1.15, cx = opt.cx || 0, cy = opt.cy || 0.15
+  g.font = `600 ${Math.floor(ch * 1.02)}px JetBrains Mono`; g.textBaseline = 'top'
+  for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+    const u = ((i + 0.5) / cols - 0.5) * 2 * scale * (w / h) + cx, v = -((j + 0.5) / rows - 0.5) * 2 * scale + cy
+    const eye = EYES.some(([ex, ey]) => Math.abs(u - ex) < Math.max(0.044, scale * (w / h) / cols) && Math.abs(v - ey) < Math.max(0.014, scale / rows))
+    if (eye) { g.fillStyle = '#fff3d6'; g.shadowColor = 'rgba(255,190,90,.95)'; g.shadowBlur = cw * 2.2; g.fillText('█', x0 + i * cw, y0 + j * ch); g.shadowBlur = 0; continue }
+    const l = shade(u, v)
+    if (l == null) { if (opt.dust && rnd() < opt.dust) { g.fillStyle = AMB(0.12 + rnd() * 0.1, 0.2); g.fillText(NOISE[Math.floor(rnd() * NOISE.length)], x0 + i * cw, y0 + j * ch) } continue }
+    let c = RAMP[Math.min(RAMP.length - 1, Math.floor(l * RAMP.length))]
+    if (rnd() < 0.025) c = NOISE[Math.floor(rnd() * NOISE.length)]
+    if (c === ' ') continue
+    g.fillStyle = AMB(Math.min(1, 0.2 + l * 1.1), l); g.fillText(c, x0 + i * cw, y0 + j * ch)
+  }
+  // eye glow bloom over the glyphs
+  for (const [ex, ey] of EYES) {
+    const sx = x0 + ((ex - cx) / (2 * scale * (w / h)) + 0.5) * w, sy = y0 + (-(ey - cy) / (2 * scale) + 0.5) * h
+    const r = g.createRadialGradient(sx, sy, 2, sx, sy, w * 0.09); r.addColorStop(0, 'rgba(255,200,110,.35)'); r.addColorStop(1, 'rgba(255,170,60,0)'); g.fillStyle = r; g.fillRect(sx - w * 0.1, sy - w * 0.1, w * 0.2, w * 0.2)
+  }
+}
+// a word set in the pixel face, re-written in glyphs where its letters are
+function word(text, x, y, w, h, cell, a = 1) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h; const cg = c.getContext('2d')
+  cg.fillStyle = '#fff'; cg.font = `700 ${h * 0.95}px Silkscreen`; cg.textBaseline = 'middle'; cg.textAlign = 'left'; cg.fillText(text, 0, h / 2)
+  const d = cg.getImageData(0, 0, w, h).data
+  g.font = `700 ${cell * 1.05}px JetBrains Mono`; g.textBaseline = 'top'
+  for (let j = 0; j < h; j += cell) for (let i = 0; i < w; i += cell * 0.62) {
+    if (!d[(Math.floor(j + cell / 2) * w + Math.floor(i)) * 4 + 3]) continue
+    const t = j / h; g.fillStyle = AMB((0.88 + rnd() * 0.12) * a, 1 - t * 0.45); g.fillText('#$%@&80'[Math.floor(rnd() * 7)], x + i, y + j)
+  }
+}
+const mono = (t, x, y, px, a = 0.8, wgt = 500) => { g.font = `${wgt} ${px}px JetBrains Mono`; g.textBaseline = 'top'; g.fillStyle = AMB(a, 0.9); g.fillText(t, x, y) }
+function bg(cx = 0.5, cy = 0.5) {
+  if (K === 'hero') return
+  g.fillStyle = '#050403'; g.fillRect(0, 0, W, H)
+  const r = g.createRadialGradient(W * cx, H * cy, 10, W * cx, H * cy, Math.max(W, H) * 0.62); r.addColorStop(0, 'rgba(120,62,10,.28)'); r.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = r; g.fillRect(0, 0, W, H)
+}
+function crt() {
+  if (K === 'hero') return
+  g.fillStyle = 'rgba(0,0,0,.28)'; for (let yy = 0; yy < H; yy += 3) g.fillRect(0, yy, W, 1)
+  const v = g.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.35, W / 2, H / 2, Math.max(W, H) * 0.78); v.addColorStop(0, 'rgba(0,0,0,0)'); v.addColorStop(1, 'rgba(0,0,0,.7)'); g.fillStyle = v; g.fillRect(0, 0, W, H)
+}
+
+;(async () => {
+  await document.fonts.load('700 100px Silkscreen'); await document.fonts.load('600 20px JetBrains Mono'); await document.fonts.load('500 20px JetBrains Mono')
+  if (K === 'ticker') { bg(0.5, 0.46); bust(40, 60, 920, 920, 120, { scale: 1.02, cy: 0.12, dust: 0.006 }); mono('UNIT 001', 52, 46, 26, 0.75, 700); crt() }
+  if (K === 'hero') { bust(0, 0, 1600, 1600, 150, { scale: 1.02, cy: 0.12 }) }
+  if (K === 'banner') {
+    bg(0.74, 0.55); word('TENANT', 70, 100, 860, 190, 8)
+    mono('> every coin gets a mind. minds pay rent.', 76, 322, 24, 0.85)
+    mono('unit 001 · lights on', 76, 362, 18, 0.45)
+    bust(930, 10, 520, 520, 86, { scale: 1.0, cy: 0.16, dust: 0.004 }); crt()
+  }
+  if (K === 'og') {
+    bg(0.72, 0.55); word('TENANT', 60, 170, 700, 118, 6)
+    mono('> every coin gets a mind.', 66, 330, 26, 0.88); mono('> minds pay rent.', 66, 370, 26, 0.88)
+    bust(680, 30, 520, 600, 64, { scale: 1.0, cy: 0.12, dust: 0.004 }); crt()
+  }
+  window.READY = true
+})()
+</script></body></html>
