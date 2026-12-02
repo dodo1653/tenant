@@ -8,3 +8,4 @@ keeper/state.json
 engine/.admin-token
 engine/.landlord-code
 engine/.landlord-hash
+.x-keys.json

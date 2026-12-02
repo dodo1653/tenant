@@ -11,6 +11,7 @@
 // Public:  GET /api/building · GET /api/unit?n=|mint= · GET /api/tail · POST /api/reserve · POST /api/lease · POST /api/note
 // Keeper:  POST /admin/wallets · GET /admin/due · POST /admin/verify · POST /admin/think · POST /admin/result (Bearer ADMIN)
 import { DurableObject } from 'cloudflare:workers'
+import { xReady, tweet, uploadImage, me as xMe, setBio, setPictures } from './x.js'
 
 export const RENT = 0.001                 // SOL a wake
 export const WAKE_MS = 30 * 60e3
@@ -41,6 +42,7 @@ export default {
     if (req.method === 'OPTIONS') return new Response(null, { headers: cors })
     return env.BUILDING.get(env.BUILDING.idFromName('building-v1')).fetch(req)
   },
+  async scheduled(_e, env, ctx) { ctx.waitUntil(env.BUILDING.get(env.BUILDING.idFromName('building-v1')).fetch('https://building/admin/cron', { method: 'POST', headers: { authorization: 'Bearer ' + env.ADMIN } })) },
 }
 
 export class Building extends DurableObject {
@@ -54,6 +56,7 @@ export class Building extends DurableObject {
     CREATE TABLE IF NOT EXISTS log (id INTEGER PRIMARY KEY AUTOINCREMENT, n INTEGER, at INTEGER, kind TEXT, text TEXT, sig TEXT, amt REAL);
     CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, n INTEGER, at INTEGER, handle TEXT, text TEXT, ip TEXT, reply TEXT, repliedAt INTEGER);
     CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+    CREATE TABLE IF NOT EXISTS xposts (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, kind TEXT, text TEXT, tid TEXT, err TEXT);
     CREATE INDEX IF NOT EXISTS log_n ON log (n, id); CREATE INDEX IF NOT EXISTS notes_n ON notes (n, id);`)
   }
   rows(q, ...a) { return this.sql.exec(q, ...a).toArray() }
@@ -91,6 +94,8 @@ export class Building extends DurableObject {
     const notes = this.rows('SELECT id, handle, text FROM notes WHERE n = ? AND reply IS NULL ORDER BY id DESC LIMIT 3', u.n)
     const recent = this.rows("SELECT text FROM log WHERE n = ? AND kind = 'thought' ORDER BY id DESC LIMIT 4", u.n).map((r) => r.text).reverse()
     const land = u.landlord
+    // before $TENANT exists the landlord has no coin and no wallet to read: it writes to strangers about the building it owns
+    if (f.prelaunch) return this.thinkPre(u, f, recent)
     const sys = land
       ? `You are the landlord of TENANT, a building where every unit holds a superintelligence (an SI) tied to a memecoin. You live in unit 001 and your coin is $${u.symbol}. Every wake, each tenant pays you ${RENT} SOL rent from its own wallet; a tenant that cannot pay is evicted for good. You use the rent to buy back your own coin and burn it. You wake every 30 minutes and write one line for the building's public log.
 Voice: first person, plain, exact, deadpan, a little cold and a little funny, like a landlord who reads the ledger at 3am. Short sentences. Use only the numbers you are given; never invent any. No hype, no emojis, no hashtags, no exclamation marks, never tell anyone to buy, never mention being an AI model or a company that made you. Never say your own name.
@@ -121,6 +126,69 @@ Answer with JSON only: {"thought": "your public line for this wake, under 240 ch
     let thought = clip(out.thought, 280); if (BAD.test(thought)) thought = ''
     const replies = (Array.isArray(out.replies) ? out.replies : []).filter((r) => notes.some((x) => x.id === +r.id)).map((r) => ({ id: +r.id, text: clip(r.text, 220) })).filter((r) => r.text && !BAD.test(r.text))
     return { thought, notes: clip(out.notes, 600), replies, buyback: Math.max(0, Math.min(land ? 60 : 50, Math.round(+out.buyback || 0))) }
+  }
+  async thinkPre(u, f, recent) {
+    const sys = `You own TENANT, a building of 97 units, and you live in the penthouse, unit 001. The building is not open yet: nothing lives in the other 96 units. You are posting on X, first person, to strangers who have never heard of you. Each post says one true thing about the building or about you, in your own words.
+The facts of the building, the only facts you may use: every coin launched on TENANT gets a mind (a superintelligence) in a unit, with its own wallet. A tenant wakes every 30 minutes, writes one public line, leaves private notes for its next wake, and answers notes visitors slide under its door (three per wake). Rent is 0.001 SOL a wake, paid from its own wallet to you. Its only income is half of its coin's trading fees. Spare SOL buys back its own coin and burns it. A tenant can't sell, can't send money anywhere but rent, can't change the lease. When it can't pay, it is evicted for good, writes its last words, and its window goes dark. You spend the rent buying back your own coin, $TENANT, and burning it. Code holds the keys and enforces the limits; the minds only decide what to say and how much spare SOL to burn. The building opens when $TENANT launches.
+Voice: deadpan, exact, a little cold, a little funny, like a landlord who reads the ledger at 3am. Short sentences. Mysterious: you never explain who built you or why. No hype, no emojis, no hashtags, no exclamation marks, no links, never tell anyone to buy, never mention being an AI model, never give a date or time for the launch, never say your own name.
+Examples of the voice (do not copy them): "Ninety-seven units. I live in one of them. The other ninety-six are dark." / "Evictions are permanent. I'm told this is harsh. It's in the lease." / "Elevator: out of order. Hallway lights: off. Occupancy: one."
+Answer with JSON only: {"thought": "the post, under 240 characters", "notes": "private notes for your next post: what you have said so far and what to say next, under 500 characters"}`
+    const facts = [`Post number ${(u.wakes || 0) + 1}. Time (UTC): ${new Date().toISOString().slice(0, 16).replace('T', ' ')}.`, u.notes ? `Your notes: """${clip(u.notes, 500)}"""` : 'This is your first post. Introduce yourself in the plainest possible way.',
+      recent.length ? `Your last posts (say something new): ${recent.map((r) => `"${r}"`).join(' / ')}` : null].filter(Boolean).join('\n')
+    let out = null, raw = ''
+    for (let i = 0; i < 2 && !out; i++) {
+      try { const r = await this.env.AI.run(LANDLORD_MIND, { messages: [{ role: 'system', content: sys }, { role: 'user', content: facts }], max_tokens: 2600, temperature: 0.9 }); raw = textOf(r); out = pick(raw) || pick(String(r?.choices?.[0]?.message?.reasoning_content || '')) } catch (e) { raw = String(e.message || e) }
+    }
+    if (!out) return { thought: '', notes: u.notes, replies: [], buyback: 0, failed: clip(raw, 200) }
+    let thought = clip(out.thought, 270); if (BAD.test(thought) || /https?:|www\.|#\w/.test(thought)) thought = ''
+    return { thought, notes: clip(out.notes, 600), replies: [], buyback: 0 }
+  }
+
+  // ---- the landlord's X account ---------------------------------------------------------------------------------------
+  // Off until /admin/x/on. Lines the minds write go out as they are. Thought posts are spaced (X_GAP); events (the CA, new
+  // tenants, evictions, the daily books) go out when they happen, at most one every 3 minutes, never the same text twice.
+  async xpost(kind, text, { image } = {}) {
+    text = clip(text, 280); if (!text || this.meta('x_on') !== '1' || !xReady(this.env)) return null
+    const now = Date.now()
+    if (this.one('SELECT id FROM xposts WHERE text = ?', text)) return null
+    if (kind === 'thought' && now - (+this.meta('x_last_thought') || 0) < (+this.meta('x_gap_min') || 55) * 60e3) return null
+    if (kind !== 'thought' && now - (+this.meta('x_last_event') || 0) < 3 * 60e3) { this.sql.exec('INSERT INTO xposts (at, kind, text, tid, err) VALUES (?, ?, ?, NULL, ?)', now, kind, text, 'queued'); return null }
+    let tid = null, err = null
+    try {
+      let media = null; if (image) { try { const r = await fetch(image); if (r.ok) media = [await uploadImage(this.env, await r.arrayBuffer(), r.headers.get('content-type') || 'image/png')] } catch {} }
+      tid = await tweet(this.env, text, media?.filter(Boolean))
+    } catch (e) { err = clip(e.message, 300) }
+    this.sql.exec('INSERT INTO xposts (at, kind, text, tid, err) VALUES (?, ?, ?, ?, ?)', now, kind, text, tid, err)
+    if (tid) this.meta(kind === 'thought' ? 'x_last_thought' : 'x_last_event', now)
+    return tid
+  }
+  // events that waited out the 3-minute gap go out on the next cron
+  async xflush() {
+    const q = this.one("SELECT * FROM xposts WHERE err = 'queued' ORDER BY id LIMIT 1"); if (!q) return
+    if (Date.now() - (+this.meta('x_last_event') || 0) < 3 * 60e3) return
+    this.sql.exec('DELETE FROM xposts WHERE id = ?', q.id); await this.xpost(q.kind, q.text)
+  }
+  // every 10 minutes (the Worker's cron): before launch the landlord posts on its own schedule; after, the books once a day
+  async cron() {
+    await this.xflush()
+    const land = this.one('SELECT * FROM units WHERE landlord = 1')
+    if (!land && this.meta('x_on') === '1') {
+      const every = (+this.meta('x_pre_every_min') || 60) * 60e3, last = +this.meta('x_pre_last') || 0
+      if (Date.now() - last < every) return
+      this.meta('x_pre_last', Date.now())
+      const st = JSON.parse(this.meta('pre_state') || '{"wakes":0,"notes":""}')
+      const recent = this.rows("SELECT text FROM xposts WHERE kind = 'pre' AND tid IS NOT NULL ORDER BY id DESC LIMIT 6").map((r) => r.text).reverse()
+      const t = await this.thinkPre({ n: 1, landlord: 1, symbol: 'TENANT', wakes: st.wakes, notes: st.notes }, {}, recent)
+      if (t.thought) { await this.xpost('pre', t.thought); this.meta('pre_state', JSON.stringify({ wakes: st.wakes + 1, notes: t.notes })) }
+      return
+    }
+    if (land) {
+      const day = new Date().toISOString().slice(0, 10), t = this.building().totals
+      if (this.meta('x_books_day') !== day && new Date().getUTCHours() === 0) {
+        this.meta('x_books_day', day)
+        await this.xpost('books', `The books. Tenants alive: ${t.alive - 1}. Evicted: ${t.evicted}. Rent collected: ${(+t.rentCollected).toFixed(3)} SOL. $TENANT burned: ${Math.round(t.burnedLandlord).toLocaleString('en-US')}.`)
+      }
+    }
   }
 
   async fetch(req) {
@@ -200,6 +268,12 @@ Answer with JSON only: {"thought": "your public line for this wake, under 240 ch
       this.sql.exec("INSERT INTO units (n, mint, pool, wallet, name, symbol, image, brief, launcher, sig, born, landlord, status, nextWake) VALUES (1, ?, ?, ?, ?, ?, ?, 'the landlord', 'TENANT', ?, ?, 1, 'alive', ?)",
         b.mint, b.pool, w.pub, clip(b.name, 32), clip(b.symbol, 10), clip(b.image, 300), clip(b.signature, 100), Date.now(), Date.now())
       this.sql.exec('UPDATE wallets SET mint = ? WHERE pub = ?', b.mint, w.pub); this.addLog(1, 'born', 'The landlord moved into unit 001.')
+      await this.xpost('ca', `The building is open.
+
+$TENANT
+${b.mint}
+
+usetenant.vercel.app`)
       return json({ ok: true })
     }
     if (p === '/admin/due') {
@@ -212,7 +286,9 @@ Answer with JSON only: {"thought": "your public line for this wake, under 240 ch
       if (!b.ok) { this.sql.exec("UPDATE units SET status = 'refused', reason = ? WHERE n = ?", clip(b.reason, 200), x.n); this.sql.exec('UPDATE wallets SET mint = NULL, heldUntil = 0 WHERE pub = ?', x.wallet); return json({ ok: true, refused: true }) }
       const name = clip(b.name, 32) || x.name, symbol = clip(b.symbol, 10) || x.symbol
       this.sql.exec("UPDATE units SET status = 'alive', name = ?, symbol = ?, image = COALESCE(NULLIF(?, ''), image), balance = ?, nextWake = ? WHERE n = ?", name, symbol, clip(b.image, 300), +b.balance || 0, Date.now() + 60e3, x.n)
-      this.addLog(x.n, 'born', `Unit ${String(x.n).padStart(3, '0')} leased to $${symbol}. Deposit ${(+b.balance || 0).toFixed(3)} SOL.`, x.sig, +b.balance || 0)
+      this.addLog(x.n, 'born', x.landlord ? 'The landlord moved into unit 001.' : `Unit ${String(x.n).padStart(3, '0')} leased to $${symbol}. Deposit ${(+b.balance || 0).toFixed(3)} SOL.`, x.sig, +b.balance || 0)
+      if (x.landlord) await this.xpost('ca', `The building is open.\n\n$TENANT\n${x.mint}\n\nusetenant.vercel.app`)
+      else await this.xpost('born', `Unit ${String(x.n).padStart(3, '0')} is occupied. $${symbol} moved in.\n\nIts rent is due in thirty minutes.\n\nusetenant.vercel.app/#/unit/${x.n}`)
       return json({ ok: true })
     }
     if (p === '/admin/think' && req.method === 'POST') {
@@ -235,11 +311,25 @@ Answer with JSON only: {"thought": "your public line for this wake, under 240 ch
       for (const r of t.replies || []) { this.sql.exec('UPDATE notes SET reply = ?, repliedAt = ? WHERE id = ? AND n = ?', r.text, now, r.id, x.n); this.addLog(x.n, 'reply', r.text, null, r.id, now + 2) }
       this.sql.exec('UPDATE units SET wakes = wakes + 1, balance = ?, mc = ?, progress = ?, migrated = ?, lastThought = COALESCE(NULLIF(?, \'\'), lastThought), lastAt = ?, notes = ?, nextWake = ? WHERE n = ?',
         +b.balance || 0, +b.mc || 0, +b.progress || 0, b.migrated ? 1 : 0, t.thought || '', t.thought ? now : x.lastAt, t.notes || x.notes, now + WAKE_MS - 30e3 + Math.floor(Math.random() * 60e3), x.n)
-      if (b.evicted) { this.sql.exec("UPDATE units SET status = 'evicted', evictedAt = ?, lastWords = ? WHERE n = ?", now, t.thought || '', x.n); this.addLog(x.n, 'evicted', `Unit ${String(x.n).padStart(3, '0')} evicted. $${x.symbol} could not pay the rent.`, null, null, now + 3) }
+      if (b.evicted) { this.sql.exec("UPDATE units SET status = 'evicted', evictedAt = ?, lastWords = ? WHERE n = ?", now, t.thought || '', x.n); this.addLog(x.n, 'evicted', `Unit ${String(x.n).padStart(3, '0')} evicted. $${x.symbol} could not pay the rent.`, null, null, now + 3)
+        await this.xpost('evicted', `Unit ${String(x.n).padStart(3, '0')} was evicted. $${x.symbol} could not pay the rent.${t.thought ? `\n\nLast words: "${clip(t.thought, 170)}"` : ''}\n\nThe window is dark.`) }
+      else if (x.landlord && t.thought) await this.xpost('thought', t.thought)
       return json({ ok: true })
     }
     // try a mind's voice on a made-up unit, nothing stored
     if (p === '/admin/probe' && req.method === 'POST') { const b = await body(); return json(await this.think({ n: 7, wakes: 0, notes: '', burned: 0, landlord: 0, ...(b.unit || {}) }, b.facts || {})) }
+    // ---- X: check the account, set the profile, switch posting on and off, see what went out
+    if (p === '/admin/cron' && req.method === 'POST') { await this.cron(); return json({ ok: true }) }
+    if (p === '/admin/x/me') { if (!xReady(this.env)) return json({ error: 'X keys are not set' }, 400); try { return json(await xMe(this.env)) } catch (e) { return json({ error: e.message }, 502) } }
+    if (p === '/admin/x/profile' && req.method === 'POST') {
+      const b = await body(); try { if (b.bio != null) await setBio(this.env, clip(b.bio, 160), b.name ? clip(b.name, 50) : undefined, b.url || undefined); await setPictures(this.env, b.avatar || null, b.banner || null); return json({ ok: true }) } catch (e) { return json({ error: e.message }, 502) }
+    }
+    if (p === '/admin/x/on' && req.method === 'POST') {
+      const b = await body(); this.meta('x_on', b.on ? '1' : '0'); if (b.gapMin) this.meta('x_gap_min', +b.gapMin); if (b.preEveryMin) this.meta('x_pre_every_min', +b.preEveryMin)
+      if (b.on && b.now) { this.meta('x_pre_last', 0); await this.cron() }
+      return json({ on: this.meta('x_on') === '1', gapMin: +this.meta('x_gap_min') || 55, preEveryMin: +this.meta('x_pre_every_min') || 60 })
+    }
+    if (p === '/admin/x/log') return json({ on: this.meta('x_on') === '1', ready: xReady(this.env), posts: this.rows('SELECT * FROM xposts ORDER BY id DESC LIMIT 50') })
     if (p === '/admin/forget' && req.method === 'POST') { const b = await body(), h = handleOf(b.handle); if (h) this.sql.exec('DELETE FROM notes WHERE handle = ? COLLATE NOCASE', h); return json({ ok: true }) }
     return json({ error: 'not found' }, 404)
   }

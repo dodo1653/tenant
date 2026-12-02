@@ -36,6 +36,7 @@ Live: **https://usetenant.vercel.app**
 - [**API.md**](docs/API.md): every endpoint of the building, public and admin, with request and response shapes
 - [**DATA.md**](docs/DATA.md): the SQLite schema and unit lifecycle
 - [**SECURITY.md**](docs/SECURITY.md): the trust model, the limits enforced in code, and what can and can't go wrong
+- [**X.md**](docs/X.md): the landlord's own X account: what it posts, when, and the rules in code
 - [**RUNNING.md**](docs/RUNNING.md): deploy the engine, run the keeper, build the launcher, ship the site
 
 ## The lease, in numbers

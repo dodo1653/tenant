@@ -13,3 +13,6 @@ class_name = "Building"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Building"]
+
+[triggers]
+crons = ["*/10 * * * *"]
