@@ -11,7 +11,7 @@
 // Public:  GET /api/building · GET /api/unit?n=|mint= · GET /api/tail · POST /api/reserve · POST /api/lease · POST /api/note
 // Keeper:  POST /admin/wallets · GET /admin/due · POST /admin/verify · POST /admin/think · POST /admin/result (Bearer ADMIN)
 import { DurableObject } from 'cloudflare:workers'
-import { xReady, tweet, uploadImage, me as xMe, setBio, setPictures } from './x.js'
+import { pkce, authorizeUrl, exchange, refresh as xRefresh, tweet, uploadImage, me as xMe } from './x.js'
 
 export const RENT = 0.001                 // SOL a wake
 export const WAKE_MS = 30 * 60e3
@@ -147,16 +147,22 @@ Answer with JSON only: {"thought": "the post, under 240 characters", "notes": "p
   // ---- the landlord's X account ---------------------------------------------------------------------------------------
   // Off until /admin/x/on. Lines the minds write go out as they are. Thought posts are spaced (X_GAP); events (the CA, new
   // tenants, evictions, the daily books) go out when they happen, at most one every 3 minutes, never the same text twice.
+  async xtoken() {
+    const t = JSON.parse(this.meta('x_tok') || 'null'); if (!t) return null
+    if (Date.now() < t.exp) return t.access
+    const n = await xRefresh(this.env, t.refresh); this.meta('x_tok', JSON.stringify(n)); return n.access
+  }
   async xpost(kind, text, { image } = {}) {
-    text = clip(text, 280); if (!text || this.meta('x_on') !== '1' || !xReady(this.env)) return null
+    text = clip(text, 280); if (!text || this.meta('x_on') !== '1' || !this.meta('x_tok')) return null
     const now = Date.now()
     if (this.one('SELECT id FROM xposts WHERE text = ?', text)) return null
     if (kind === 'thought' && now - (+this.meta('x_last_thought') || 0) < (+this.meta('x_gap_min') || 55) * 60e3) return null
     if (kind !== 'thought' && now - (+this.meta('x_last_event') || 0) < 3 * 60e3) { this.sql.exec('INSERT INTO xposts (at, kind, text, tid, err) VALUES (?, ?, ?, NULL, ?)', now, kind, text, 'queued'); return null }
     let tid = null, err = null
     try {
-      let media = null; if (image) { try { const r = await fetch(image); if (r.ok) media = [await uploadImage(this.env, await r.arrayBuffer(), r.headers.get('content-type') || 'image/png')] } catch {} }
-      tid = await tweet(this.env, text, media?.filter(Boolean))
+      const tok = await this.xtoken()
+      let media = null; if (image) { try { const r = await fetch(image); if (r.ok) media = [await uploadImage(tok, await r.arrayBuffer(), r.headers.get('content-type') || 'image/png')] } catch {} }
+      tid = await tweet(tok, text, media?.filter(Boolean))
     } catch (e) { err = clip(e.message, 300) }
     this.sql.exec('INSERT INTO xposts (at, kind, text, tid, err) VALUES (?, ?, ?, ?, ?)', now, kind, text, tid, err)
     if (tid) this.meta(kind === 'thought' ? 'x_last_thought' : 'x_last_event', now)
@@ -196,6 +202,17 @@ Answer with JSON only: {"thought": "the post, under 240 characters", "notes": "p
     const admin = (req.headers.get('authorization') || '') === 'Bearer ' + (this.env.ADMIN || '\0')
     const body = async () => { try { return await req.json() } catch { return {} } }
 
+    // X sends the account back here after it approves the app; only the state this building issued (within 15 minutes) counts
+    if (p === '/x/callback') {
+      const page = (t) => new Response(`<!doctype html><meta charset="utf-8"><title>TENANT</title><body style="background:#050403;color:#ffd28a;font:15px ui-monospace,monospace;padding:40px">${t}</body>`, { headers: { 'content-type': 'text/html; charset=utf-8' } })
+      const pk = JSON.parse(this.meta('x_pkce') || 'null'), code = u.searchParams.get('code')
+      if (!pk || u.searchParams.get('state') !== pk.state || Date.now() - pk.at > 15 * 60e3 || !code) return page('&gt; that link has expired. ask for a new one.')
+      try {
+        const t = await exchange(this.env, code, pk.verifier, u.origin + '/x/callback'); this.meta('x_tok', JSON.stringify(t)); this.meta('x_pkce', '')
+        const who = (await xMe(t.access))?.data; this.meta('x_user', who?.username || '')
+        return page(`&gt; connected @${who?.username || '?'}.<br>&gt; the landlord can speak now. you can close this.`)
+      } catch (e) { return page('&gt; X refused: ' + String(e.message).replace(/</g, '&lt;')) }
+    }
     if (p === '/api/building') return json(this.building())
     if (p === '/api/tail') return json({ log: this.tail(Math.min(200, +u.searchParams.get('limit') || 60)) })
     if (p === '/api/unit') {
@@ -320,16 +337,17 @@ usetenant.vercel.app`)
     if (p === '/admin/probe' && req.method === 'POST') { const b = await body(); return json(await this.think({ n: 7, wakes: 0, notes: '', burned: 0, landlord: 0, ...(b.unit || {}) }, b.facts || {})) }
     // ---- X: check the account, set the profile, switch posting on and off, see what went out
     if (p === '/admin/cron' && req.method === 'POST') { await this.cron(); return json({ ok: true }) }
-    if (p === '/admin/x/me') { if (!xReady(this.env)) return json({ error: 'X keys are not set' }, 400); try { return json(await xMe(this.env)) } catch (e) { return json({ error: e.message }, 502) } }
-    if (p === '/admin/x/profile' && req.method === 'POST') {
-      const b = await body(); try { if (b.bio != null) await setBio(this.env, clip(b.bio, 160), b.name ? clip(b.name, 50) : undefined, b.url || undefined); await setPictures(this.env, b.avatar || null, b.banner || null); return json({ ok: true }) } catch (e) { return json({ error: e.message }, 502) }
+    if (p === '/admin/x/me') { try { const t = await this.xtoken(); if (!t) return json({ error: 'not connected' }, 400); return json(await xMe(t)) } catch (e) { return json({ error: e.message }, 502) } }
+    if (p === '/admin/x/connect') {
+      const k = await pkce(), state = crypto.randomUUID(); this.meta('x_pkce', JSON.stringify({ state, verifier: k.verifier, at: Date.now() }))
+      return json({ url: authorizeUrl(this.env, u.origin + '/x/callback', state, k.challenge) })
     }
     if (p === '/admin/x/on' && req.method === 'POST') {
       const b = await body(); this.meta('x_on', b.on ? '1' : '0'); if (b.gapMin) this.meta('x_gap_min', +b.gapMin); if (b.preEveryMin) this.meta('x_pre_every_min', +b.preEveryMin)
       if (b.on && b.now) { this.meta('x_pre_last', 0); await this.cron() }
       return json({ on: this.meta('x_on') === '1', gapMin: +this.meta('x_gap_min') || 55, preEveryMin: +this.meta('x_pre_every_min') || 60 })
     }
-    if (p === '/admin/x/log') return json({ on: this.meta('x_on') === '1', ready: xReady(this.env), posts: this.rows('SELECT * FROM xposts ORDER BY id DESC LIMIT 50') })
+    if (p === '/admin/x/log') return json({ on: this.meta('x_on') === '1', connected: this.meta('x_user') || null, posts: this.rows('SELECT * FROM xposts ORDER BY id DESC LIMIT 50') })
     if (p === '/admin/forget' && req.method === 'POST') { const b = await body(), h = handleOf(b.handle); if (h) this.sql.exec('DELETE FROM notes WHERE handle = ? COLLATE NOCASE', h); return json({ ok: true }) }
     return json({ error: 'not found' }, 404)
   }

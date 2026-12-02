@@ -15,8 +15,14 @@ Rules in code (`xpost()` in `engine/src/index.js`): posting is off until switche
 
 ## Connecting the account
 
-1. Create the X account and a developer app on it (developer.x.com, pay-per-use), with **Read and Write** permission. Generate the app's API Key + Secret and the account's Access Token + Secret.
-2. Put them in `engine/.x-keys.json` (git-ignored) and run `node set-x-keys.mjs`. They become Worker secrets `X_CK`, `X_CS`, `X_AT`, `X_AS`.
-3. `node x-setup.mjs check` (prints the handle), `node x-setup.mjs profile` (name, bio, link, avatar, banner), `node x-setup.mjs on` (first post now, then hourly), `node x-setup.mjs log` (what went out).
+X apps created after 1 December 2026 only get OAuth 2.0 for user context, so the building signs in with OAuth 2.0 + PKCE as a **public client** (no client secret is stored anywhere).
 
-Signing is OAuth 1.0a HMAC-SHA1 with WebCrypto (`engine/src/x.js`): `POST /2/tweets`, `POST /2/media/upload`, and the v1.1 profile endpoints.
+1. In the X developer console, the app's *User authentication settings*: **Read and write**, type **Native app (public client)**, callback .
+2. Store the app's OAuth 2.0 Client ID as the Worker secret .
+3.  prints a one-time link (15 minutes). Open it logged in as the account and press *Authorize app*. The callback exchanges the code, stores the access + refresh token in the Durable Object, and shows .
+4. From then on the building refreshes its own access token (X rotates the refresh token every time; the new one replaces the old).
+5.  ·  ·  · .
+
+Scopes: . Posting is billed by X per post (pay-per-use credits on the developer account).
+
+OAuth 2.0 can't edit a profile, so the bio, avatar and banner are set once by hand.
