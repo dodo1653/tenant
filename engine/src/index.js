@@ -153,7 +153,12 @@ Answer with JSON only: {"thought": "the post, under 240 characters", "notes": "p
     const n = await xRefresh(this.env, t.refresh); this.meta('x_tok', JSON.stringify(n)); return n.access
   }
   async xpost(kind, text, { image } = {}) {
-    text = clip(text, 280); if (!text || this.meta('x_on') !== '1' || !this.meta('x_tok')) return null
+    text = clip(text, 280); if (!text) return null
+    // drafts mode: nothing goes to X; the line is kept for a person to post by hand (the private /x/drafts page)
+    if (this.meta('x_on') !== '1' || !this.meta('x_tok')) {
+      if (this.meta('drafts_on') !== '1' || this.one('SELECT id FROM xposts WHERE text = ?', text)) return null
+      this.sql.exec("INSERT INTO xposts (at, kind, text, tid, err) VALUES (?, ?, ?, NULL, 'draft')", Date.now(), kind, text); return null
+    }
     const now = Date.now()
     if (this.one('SELECT id FROM xposts WHERE text = ?', text)) return null
     if (kind === 'thought' && now - (+this.meta('x_last_thought') || 0) < (+this.meta('x_gap_min') || 55) * 60e3) return null
@@ -178,12 +183,12 @@ Answer with JSON only: {"thought": "the post, under 240 characters", "notes": "p
   async cron() {
     await this.xflush()
     const land = this.one('SELECT * FROM units WHERE landlord = 1')
-    if (!land && this.meta('x_on') === '1') {
+    if (!land && (this.meta('x_on') === '1' || this.meta('drafts_on') === '1')) {
       const every = (+this.meta('x_pre_every_min') || 60) * 60e3, last = +this.meta('x_pre_last') || 0
       if (Date.now() - last < every) return
       this.meta('x_pre_last', Date.now())
       const st = JSON.parse(this.meta('pre_state') || '{"wakes":0,"notes":""}')
-      const recent = this.rows("SELECT text FROM xposts WHERE kind = 'pre' AND tid IS NOT NULL ORDER BY id DESC LIMIT 6").map((r) => r.text).reverse()
+      const recent = this.rows("SELECT text FROM xposts WHERE kind = 'pre' AND (tid IS NOT NULL OR err = 'draft') ORDER BY id DESC LIMIT 6").map((r) => r.text).reverse()
       const t = await this.thinkPre({ n: 1, landlord: 1, symbol: 'TENANT', wakes: st.wakes, notes: st.notes }, {}, recent)
       if (t.thought) { await this.xpost('pre', t.thought); this.meta('pre_state', JSON.stringify({ wakes: st.wakes + 1, notes: t.notes })) }
       return
@@ -212,6 +217,14 @@ Answer with JSON only: {"thought": "the post, under 240 characters", "notes": "p
         const who = (await xMe(t.access))?.data; this.meta('x_user', who?.username || '')
         return page(`&gt; connected @${who?.username || '?'}.<br>&gt; the landlord can speak now. you can close this.`)
       } catch (e) { return page('&gt; X refused: ' + String(e.message).replace(/</g, '&lt;')) }
+    }
+    if (p === '/x/drafts') {
+      if (!this.meta('drafts_key') || u.searchParams.get('k') !== this.meta('drafts_key')) return new Response('no', { status: 404 })
+      if (req.method === 'POST') { const id = +u.searchParams.get('done'); if (id) this.sql.exec("UPDATE xposts SET err = 'posted' WHERE id = ? AND err = 'draft'", id); return json({ ok: true }) }
+      const rows = this.rows("SELECT id, at, kind, text, err FROM xposts WHERE err IN ('draft', 'posted') ORDER BY id DESC LIMIT 80")
+      const e = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
+      const items = rows.map((r) => `<div class="it${r.err === 'posted' ? ' done' : ''}" data-id="${r.id}"><div class="m">${new Date(r.at).toISOString().slice(5, 16).replace('T', ' ')} UTC · ${e(r.kind)}${r.err === 'posted' ? ' · posted' : ''}</div><pre>${e(r.text)}</pre><button>copy</button></div>`).join('') || '<p>&gt; nothing yet. the landlord writes one every hour.</p>'
+      return new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>landlord drafts</title><style>body{background:#050403;color:#ffd28a;font:14px ui-monospace,monospace;margin:0;padding:28px 18px;max-width:720px;margin:auto}h1{font-size:15px;color:#ffb14a}.it{border:1px solid #3a2a14;border-radius:8px;padding:12px 14px;margin:12px 0;background:#0b0906}.it.done{opacity:.4}.m{color:#8a7454;font-size:11.5px}pre{white-space:pre-wrap;font:15px/1.5 ui-monospace,monospace;color:#f3e2c2;margin:8px 0}button{background:#ffd28a;color:#1b1206;border:0;border-radius:6px;padding:7px 14px;font:600 13px ui-monospace,monospace;cursor:pointer}</style><h1>&gt; the landlord's drafts · newest first · copy = marked as posted</h1>${items}<script>document.querySelectorAll('.it button').forEach(b=>b.onclick=async()=>{const it=b.closest('.it');await navigator.clipboard.writeText(it.querySelector('pre').textContent);b.textContent='copied';it.classList.add('done');fetch(location.href+'&done='+it.dataset.id,{method:'POST'})});setTimeout(()=>location.reload(),300000)</script>`, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } })
     }
     if (p === '/api/building') return json(this.building())
     if (p === '/api/tail') return json({ log: this.tail(Math.min(200, +u.searchParams.get('limit') || 60)) })
@@ -346,6 +359,12 @@ usetenant.vercel.app`)
       const b = await body(); this.meta('x_on', b.on ? '1' : '0'); if (b.gapMin) this.meta('x_gap_min', +b.gapMin); if (b.preEveryMin) this.meta('x_pre_every_min', +b.preEveryMin)
       if (b.on && b.now) { this.meta('x_pre_last', 0); await this.cron() }
       return json({ on: this.meta('x_on') === '1', gapMin: +this.meta('x_gap_min') || 55, preEveryMin: +this.meta('x_pre_every_min') || 60 })
+    }
+    if (p === '/admin/drafts' && req.method === 'POST') {
+      const b = await body(); this.meta('drafts_on', b.on ? '1' : '0'); if (b.preEveryMin) this.meta('x_pre_every_min', +b.preEveryMin)
+      if (!this.meta('drafts_key')) this.meta('drafts_key', crypto.randomUUID().replace(/-/g, ''))
+      if (b.on && b.now) { this.meta('x_pre_last', 0); await this.cron() }
+      return json({ on: this.meta('drafts_on') === '1', page: u.origin + '/x/drafts?k=' + this.meta('drafts_key') })
     }
     if (p === '/admin/x/log') return json({ on: this.meta('x_on') === '1', connected: this.meta('x_user') || null, posts: this.rows('SELECT * FROM xposts ORDER BY id DESC LIMIT 50') })
     if (p === '/admin/forget' && req.method === 'POST') { const b = await body(), h = handleOf(b.handle); if (h) this.sql.exec('DELETE FROM notes WHERE handle = ? COLLATE NOCASE', h); return json({ ok: true }) }

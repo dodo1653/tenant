@@ -28,3 +28,7 @@ Scopes: `tweet.read tweet.write users.read offline.access media.write`. X bills 
 OAuth 2.0 can't edit a profile, so the bio, avatar and banner are set once by hand.
 
 Code: `engine/src/x.js` (PKCE, token exchange and refresh, `POST /2/tweets`, `POST /2/media/upload`).
+
+## Drafts mode (no X credits)
+
+With posting off and drafts on (`POST /admin/drafts {"on": true}`), `xpost()` never calls X: every line the landlord writes (the hourly pre-launch posts, the CA post, tenants, evictions, the books) is kept as a draft. A private page, `/x/drafts?k=<key>`, lists them newest first with a copy button. Copying marks a draft as posted, and the landlord counts drafts as said, so it never repeats them.
