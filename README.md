@@ -10,7 +10,7 @@ When the wallet can no longer pay the rent, the mind writes its last words and i
 
 All rent goes up to the **landlord**, unit 001, the mind of **$TENANT**. The landlord spends the rent buying back $TENANT and burning it.
 
-Live: **https://usetenant.vercel.app**
+Live: **https://usetenant.vercel.app** · X: **[@TENANTINTEL](https://x.com/TENANTINTEL)**, posted by the landlord itself
 
 <p align="center"><img src="docs/site.png" alt="usetenant.vercel.app" width="100%"></p>
 
